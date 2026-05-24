@@ -1,4 +1,4 @@
-name: RE4 Architecture Reconstruction (Storage Optimized)
+name: RE4 Architecture Study
 
 on:
   push:
@@ -10,23 +10,23 @@ jobs:
     runs-on: macos-latest
 
     steps:
-    # ১. রিপোজিটরি চেকআউট
+    # ১. কোডবেস চেকআউট করা
     - name: Checkout Code Base
       uses: actions/checkout@v4
 
-    # ২. ম্যাকওএস রানারের অপ্রয়োজনীয় ফাইল ডিলিট করে ডিস্ক স্পেস খালি করা
-    - name: Optimize Disk Space & Free Storage
+    # ২. ডিস্ক স্পেস খালি করা (বড় গেম ফাইলের জন্য অত্যন্ত জরুরি)
+    - name: Optimize Runner Disk Space
       run: |
-        echo "🧹 Clearing runner cache to free up space for RE4..."
+        echo "🧹 Clearing non-essential files to free up disk space..."
         sudo rm -rf /Library/Developer/CommandLineTools/SDKs/*
         rm -rf ~/Library/Caches/*
-        df -h # বর্তমান ফ্রী স্পেস লগে দেখার জন্য
+        df -h
 
-    # ৩. প্রয়োজনীয় রিভার্স ইঞ্জিনিয়ারিং টুলস ইনস্টল করা
+    # ৩. রিভার্স ইঞ্জিনিয়ারিং টুলচেইন ইনস্টল করা
     - name: Install Analysis Toolchain
       run: |
         echo "=================================================="
-        echo "🚀 Installing Tools..."
+        echo "🚀 Installing Required Analysis Tools..."
         echo "=================================================="
         brew install radare2 jq
         brew tap derekselander/funpack
@@ -34,63 +34,59 @@ jobs:
         python3 -m pip install --upgrade pip --break-system-packages
         pip3 install frida-tools --break-system-packages
 
-    # ৪. টার্গেট RE4 IPA ডাউনলোড করা
+    # ৪. টার্গেট IPA ফাইল ডাউনলোড
     - name: Download Target IPA
       run: |
-        # নির্দিষ্ট RE4 আইপিএ লিঙ্ক
         IPA_URL="https://dl.iosvizor.net/resident-evil-4/resident-evil-4-v1.0.5-iosvizor.ipa"
-        echo "📥 Downloading Resident Evil 4 IPA..."
+        echo "📥 Downloading Asset File..."
         
-        # টাইমআউট সমস্যা এড়াতে curl অপ্টিমাইজ করা হয়েছে
+        # টাইমআউট এবং নেটওয়ার্ক ড্রপ এড়াতে কার্ল অপ্টিমাইজেশন
         curl -L "$IPA_URL" -o "RE4.ipa" --progress-bar --connect-timeout 60 --max-time 1800
         
         if [ ! -f "RE4.ipa" ]; then
-          echo "❌ CRITICAL ERROR: RE4 Download failed or timed out."
+          echo "❌ ERROR: Download failed."
           exit 1
         fi
         ls -lh "RE4.ipa"
 
-    # ৫. মেমোরি বাঁচিয়ে শুধু মূল বাইনারি এক্সট্রাক্ট ও এনালাইসিস করা
+    # ৫. এক্সট্রাকশন এবং স্ট্রাকচার কঙ্কাল তৈরি
     - name: Extract Architecture Log & Generate Skeleton
       run: |
         mkdir -p output/logs
         mkdir -p output/reconstructed_sources
         
-        echo "📦 Extracting only the main application payload..." | tee -a output/logs/execution_run.log
-        
-        # পুরো জিপ আনজিপ না করে শুধু .app ভেতরের কন্টেন্ট এক্সট্রাক্ট করা (স্টোরেজ বাঁচানোর জন্য)
+        echo "📦 Extracting core payload metadata..." | tee -a output/logs/execution_run.log
         unzip -q RE4.ipa "Payload/*.app/*" -d app_content || true
         
-        # মূল গেম এক্সিকিউটেবল ফাইল ট্র্যাকিং
+        # ম্যাকওএস এর উপযোগী করে মেইন এক্সিকিউটেবল খোঁজা
         BINARY=$(find app_content/Payload/*.app -maxdepth 1 -type f ! -name "*.plist" ! -name "*.json" ! -name "PkgInfo" ! -name "*.nib" ! -name "*.strings" ! -name "*.car" | head -n 1)
         
-        echo "🔍 Found Binary Target: $BINARY" | tee -a output/logs/execution_run.log
+        echo "🔍 Found Target: $BINARY" | tee -a output/logs/execution_run.log
         
         if [ -n "$BINARY" ] && [ -f "$BINARY" ]; then
-          echo "🧬 Target confirmed. Generating Architecture Skeleton..." | tee -a output/logs/execution_run.log
+          echo "🧬 Reconstructing Application Signatures..." | tee -a output/logs/execution_run.log
           
-          # সুইফট ও অবজেক্টিভ-সি ইন্টারফেস ডাম্প
+          # অবজেক্টিভ-সি ও সুইফট স্ট্রাকচার রিকভারি
           dsdump --objc --verbose 2 "$BINARY" > output/reconstructed_sources/ObjC_Skeleton.h 2>>output/logs/execution_run.log || true
           dsdump --swift --verbose 2 "$BINARY" > output/reconstructed_sources/Swift_Skeleton.swift 2>>output/logs/execution_run.log || true
           
-          # রাডারে-২ ফাংশন এনালাইসিস (লিমিটেড মোড যাতে ক্র্যাশ না করে)
+          # রাডারে-২ এর মাধ্যমে সিম্বল ও স্ট্রিংস রিকভারি
           r2 -c "aa; afl" "$BINARY" > output/logs/detected_functions_log.txt 2>/dev/null || true
           r2 -c "aa; iz" "$BINARY" > output/logs/extracted_strings_log.txt 2>/dev/null || true
           
-          # ফ্রেমওয়ার্ক লিঙ্কিং এনালাইসিস
+          # ডিপেন্ডেন্সি ও লাইব্রেরি চেইন
           otool -L "$BINARY" > output/logs/linked_libraries_log.txt 2>/dev/null || true
         else
-          echo "❌ Error: Executable binary not found." | tee -a output/logs/execution_run.log
-          echo "--- Directory Structure ---" >> output/logs/execution_run.log
+          echo "❌ Error: Target binary could not be resolved." | tee -a output/logs/execution_run.log
           find app_content -maxdepth 3 >> output/logs/execution_run.log 2>&1 || true
         fi
 
-    # ৬. আর্টফ্যাক্ট আপলোড
+    # ৬. লগের জিপ ফাইল আর্টফ্যাক্টে আপলোড করা
     - name: Archive System Logs and Pseudocode
       if: always()
       uses: actions/upload-artifact@v4
       with:
-        name: RE4-Optimized-Analysis-Logs
+        name: RE4-Analysis-Package
         path: output/
         retention-days: 3
         compression-level: 9
