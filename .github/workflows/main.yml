@@ -1,4 +1,62 @@
-- name: Extract Architecture Log & Generate Skeleton
+name: RE4 Advanced Architecture Reconstruction & Study
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  analyze-and-reconstruct:
+    runs-on: macos-latest
+
+    steps:
+    # ১. রিপোজিটরি চেকআউট
+    - name: Checkout Code Base
+      uses: actions/checkout@v4
+
+    # ২. প্রয়োজনীয় এনভায়রনমেন্ট ও টুলস সেটআপ (PEP 668 Error Fixed)
+    - name: Install Analysis Toolchain
+      run: |
+        echo "=================================================="
+        echo "🚀 Installing Advanced Reverse Engineering Toolchain..."
+        echo "=================================================="
+        
+        # Homebrew এর মাধ্যমে Radare2, JQ, Wget ইনস্টল
+        brew install radare2 jq wget
+        
+        # dsdump ইনস্টল করা (Modern class-dump যা Swift 5+ সাপোর্ট করে)
+        brew tap derekselander/funpack
+        brew install dsdump
+
+        # পাইথন এক্সটার্নাল এনভায়রনমেন্ট এরর ফিক্স করে Frida ইনস্টল করা
+        echo "📦 Installing Frida via Python with system bypass..."
+        python3 -m pip install --upgrade pip --break-system-packages
+        pip3 install frida-tools --break-system-packages
+
+        # এনভায়রনমেন্ট ভেরিফিকেশন লগ
+        echo "--- Tool Versions Verification ---"
+        frida --version || echo "⚠️ Frida setup error"
+        r2 -v || echo "⚠️ Radare2 setup error"
+        dsdump --version || echo "⚠️ dsdump setup error"
+
+    # ৩. টার্গেট RE4 IPA ফাইল ডাউনলোড
+    - name: Download Target IPA
+      run: |
+        # Resident Evil 4 v1.0.5 এর জন্য নির্দিষ্ট ইউআরএল
+        IPA_URL="https://dl.iosvizor.net/resident-evil-4/resident-evil-4-v1.0.5-iosvizor.ipa"
+        echo "📥 Fetching Resident Evil 4 IPA..."
+        
+        # বড় গেম ফাইল ডাউনলোডের জন্য ম্যাক্স টাইম ২০ মিনিট করা হয়েছে
+        curl -L "$IPA_URL" -o "RE4.ipa" --progress-bar --max-time 1200
+        
+        if [ ! -f "RE4.ipa" ]; then
+          echo "❌ CRITICAL ERROR: RE4 Application download failed."
+          exit 1
+        fi
+        ls -lh "RE4.ipa"
+
+    # ৪. এক্সট্রাকশন, ম্যাক-ওএস ফাইন্ড ফিক্স এবং কঙ্কাল সোর্স কোড জেনারেশন
+    - name: Extract Architecture Log & Generate Skeleton
       run: |
         mkdir -p output/logs
         mkdir -p output/reconstructed_sources
@@ -6,26 +64,65 @@
         echo "📦 Unpacking Archive..." | tee -a output/logs/execution_run.log
         unzip -q RE4.ipa -d app_content || true
         
-        # macOS সামঞ্জস্যপূর্ণ (BSD Find) কমান্ড ব্যবহার করে বাইনারি খোঁজা
-        # এখানে .app ফোল্ডারের ভেতরের মূল ফাইলটি খোঁজা হচ্ছে যা plist বা ডেটা ফাইল নয়
-        BINARY=$(find app_content/Payload/*.app -maxdepth 1 -type f ! -name "*.plist" ! -name "*.json" ! -name "PkgInfo" ! -name "*.nib" | head -n 1)
+        # macOS সামঞ্জস্যপূর্ণ (BSD Find) কমান্ড ব্যবহার করে মূল বাইনারি খোঁজা
+        # এটি .plist, .json বা অন্যান্য কনফিগারেশন ফাইল বাদে সরাসরি মেইন গেম এক্সিকিউটেবল ফাইলটি ট্র্যাক করবে
+        BINARY=$(find app_content/Payload/*.app -maxdepth 1 -type f ! -name "*.plist" ! -name "*.json" ! -name "PkgInfo" ! -name "*.nib" ! -name "*.strings" | head -n 1)
         
         echo "🔍 Found Binary Target: $BINARY" | tee -a output/logs/execution_run.log
         
         if [ -n "$BINARY" ] && [ -f "$BINARY" ]; then
           echo "🧬 Target confirmed. Dumping Structure Signatures..." | tee -a output/logs/execution_run.log
           
-          # অবজেক্টিভ-সি ও সুইফট স্ট্রাকচার লগ সংগ্রহ
-          dsdump --objc "$BINARY" > output/reconstructed_sources/ObjC_Skeleton.h 2>>output/logs/execution_run.log || true
-          dsdump --swift "$BINARY" > output/reconstructed_sources/Swift_Skeleton.swift 2>>output/logs/execution_run.log || true
+          # অবজেক্টিভ-সি ও সুইফট স্ট্রাকচার লগ/হেডার ফাইল জেনারেট করা
+          dsdump --objc --verbose 3 "$BINARY" > output/reconstructed_sources/ObjC_Skeleton.h 2>>output/logs/execution_run.log || true
+          dsdump --swift --verbose 3 "$BINARY" > output/reconstructed_sources/Swift_Skeleton.swift 2>>output/logs/execution_run.log || true
           
           # রাডারে-২ এর মাধ্যমে ফাংশন এন্ট্রি পয়েন্ট এবং স্ট্রিংস ডাম্প
+          echo "🔬 Running Radare2 Analysis..." | tee -a output/logs/execution_run.log
           r2 -c "aa; afl" "$BINARY" > output/logs/detected_functions_log.txt 2>/dev/null || true
           r2 -c "aa; iz" "$BINARY" > output/logs/extracted_strings_log.txt 2>/dev/null || true
+          r2 -c "aa; pdf @ entry0" "$BINARY" > output/logs/entry0_decompiled_log.txt 2>/dev/null || true
+          
+          # সিকিউরিটি এবং ফ্রেমওয়ার্ক লিঙ্কিং এনালাইসিস লগ
+          otool -L "$BINARY" > output/logs/linked_libraries_log.txt 2>/dev/null || true
+          otool -l "$BINARY" | grep -A5 "LC_ENCRYPTION" > output/logs/encryption_metadata_log.txt 2>/dev/null || true
         else
           echo "❌ Error: Executable binary not found in payload." | tee -a output/logs/execution_run.log
           
-          # ডিবাগিংয়ের জন্য ডিরেক্টরি স্ট্রাকচার লগে প্রিন্ট করা
-          echo "--- Current Payload Structure ---" >> output/logs/execution_run.log
+          # ডিবাগিংয়ের জন্য কারেন্ট ডিরেক্টরি স্ট্রাকচার লগে প্রিন্ট করে রাখা
+          echo "--- Current Payload Structure Directory Tree ---" >> output/logs/execution_run.log
           find app_content/Payload -maxdepth 3 >> output/logs/execution_run.log
         fi
+
+    # ৫. ফ্রাইডা (Frida) লোকাল হুকিং স্ক্রিপ্ট জেনারেশন
+    - name: Generate Frida Instrumentation Boilerplate
+      run: |
+        mkdir -p output/frida_hooks
+        cat > output/frida_hooks/re4_runtime_logger.js << 'EOF'
+        /* Generated Boilerplate for Dynamic Study Purpose */
+        if (ObjC.available) {
+            try {
+                var NSString = ObjC.classes.NSString;
+                Interceptor.attach(NSString["+ stringWithUTF8String:"].implementation, {
+                    onEnter: function (args) {
+                        var str = Memory.readUtf8String(args[2]);
+                        console.log("[Dynamic Log Intercepted]: " + str);
+                    }
+                });
+            } catch (err) {
+                console.log("Hooking Exception: " + err.message);
+            }
+        } else {
+            print("Objective-C Runtime not active.");
+        }
+        EOF
+
+    # ৬. সমস্ত আউটপুট ডেটা এবং লগ গিটহাব আর্টফ্যাক্টস-এ আপলোড করা
+    - name: Archive System Logs and Pseudocode
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: RE4-Complete-Analysis-And-Logs
+        path: output/
+        retention-days: 7
+        compression-level: 9
