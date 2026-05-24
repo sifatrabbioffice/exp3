@@ -1,0 +1,181 @@
+name: Resident Evil 4 Deep Log Analyzer & Code Reconstruction
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  heavy-analysis-and-reconstruction:
+    runs-on: macos-latest
+
+    steps:
+    # ১. রিপোজিটরি চেকআউট
+    - name: Checkout Code Base
+      uses: actions/checkout@v4
+
+    # ২. সমস্ত এনভায়রনমেন্ট ও রিভার্স ইঞ্জিনিয়ারিং টুলস ইনস্টল করা
+    - name: Install Advanced Toolchain
+      run: |
+        echo "=================================================="
+        echo "🚀 Installing Advanced Reverse Engineering Toolchain..."
+        echo "=================================================="
+        mkdir -p workspace/logs
+        mkdir -p workspace/analysis_output
+        
+        # Homebrew এর মাধ্যমে Radare2, JQ, Wget ইনস্টল এবং লগ সংরক্ষণ
+        brew install radare2 jq wget pipx 2>&1 | tee workspace/logs/brew_install.log
+        
+        # dsdump ইনস্টল করা
+        brew tap derekselander/funpack 2>&1 | tee -a workspace/logs/brew_install.log
+        brew install dsdump 2>&1 | tee -a workspace/logs/brew_install.log
+
+        # Python PEP 668 ফিক্স করে Frida ইনস্টল করা
+        python3 -m pip install --upgrade pip --break-system-packages 2>&1 | tee workspace/logs/pip_install.log
+        pip3 install frida-tools --break-system-packages 2>&1 | tee -a workspace/logs/pip_install.log
+
+    # ৩. Resident Evil 4 IPA ফাইল ডাউনলোড ও ভেরিফিকেশন
+    - name: Fetch and Verify Resident Evil 4 IPA
+      run: |
+        IPA_URL="https://dl.iosvizor.net/resident-evil-4/resident-evil-4-v1.0.5-iosvizor.ipa"
+        APP_NAME="Resident-Evil-4"
+        echo "APP_NAME=$APP_NAME" >> $GITHUB_ENV
+        
+        echo "📥 Downloading Resident Evil 4 Asset..."
+        # বড় গেম ফাইলের জন্য টাইমআউট ২০ মিনিট করা হয়েছে এবং প্রোগ্রেস লগ করা হচ্ছে
+        curl -L "$IPA_URL" -o "${APP_NAME}.ipa" --progress-bar --max-time 1200 2>&1 | tee workspace/logs/download_process.log
+        
+        if [ ! -f "${APP_NAME}.ipa" ]; then
+          echo "❌ CRITICAL ERROR: RE4 Application download failed." | tee -a workspace/logs/download_process.log
+          exit 1
+        fi
+        ls -lh "${APP_NAME}.ipa" 2>&1 | tee -a workspace/logs/download_process.log
+
+    # ৪. IPA ডিকম্প্রেশন এবং ফাইল স্ট্রাকচার ম্যাপিং
+    - name: Unpack IPA & Map Directories
+      run: |
+        cd workspace
+        mkdir -p extracted_workspace
+        
+        echo "📦 Unzipping IPA Archive..." 2>&1 | tee logs/unzip_process.log
+        unzip -q "../${{ env.APP_NAME }}.ipa" -d extracted_workspace/ 2>&1 | tee -a logs/unzip_process.log
+        
+        cd extracted_workspace
+        APP_PATH=$(find Payload -maxdepth 2 -name "*.app" -type d | head -n 1)
+        echo "APP_PATH=$APP_PATH" >> $GITHUB_ENV
+        echo "$APP_PATH" > app_target_path.txt
+        
+        echo "📋 Mapping file tree..." 2>&1 | tee -a ../logs/unzip_process.log
+        find Payload -type f -exec ls -lh {} \; > ../analysis_output/integrity_file_structure.txt
+
+    # ৫. এক্সিকিউটেবল বাইনারি খোঁজা ও এনক্রিপশন চেক
+    - name: Binary Inspection & Header Analysis Logs
+      run: |
+        cd workspace/extracted_workspace
+        APP_PATH=$(cat app_target_path.txt)
+        
+        BINARY=$(find "$APP_PATH" -maxdepth 1 -type f ! -name "*.plist" -executable | head -n 1)
+        if [ -z "$BINARY" ]; then
+          BINARY=$(find "$APP_PATH" -maxdepth 1 -type f ! -name "*.plist" ! -name ".*" | head -n 1)
+        fi
+        echo "BINARY_PATH=$BINARY" >> $GITHUB_ENV
+        echo "$BINARY" > binary_target_path.txt
+        
+        echo "🔒 Verifying FairPlay DRM / Encryption Headers..." 2>&1 | tee ../logs/encryption_check.log
+        otool -l "$BINARY" | grep -A5 "LC_ENCRYPTION" > ../analysis_output/encryption_metadata.txt 2>&1 | tee -a ../logs/encryption_check.log
+
+    # ৬. ক্লাস-ডাম্পিং এবং মেথড সিগনেচার লগ কালেকশন
+    - name: Class-Dump & Interface Reconstruction
+      run: |
+        cd workspace/extracted_workspace
+        BINARY=$(cat binary_target_path.txt)
+        mkdir -p ../analysis_output/Reconstructed_Source
+        
+        echo "📂 Reconstructing Class Schematics using dsdump..." 2>&1 | tee ../logs/class_dump.log
+        
+        # Objective-C এবং Swift হেডার স্ট্রাকচার ডাম্প ও লগিং
+        dsdump --objc --verbose 3 "$BINARY" > ../analysis_output/Reconstructed_Source/RE4_ObjC_Headers.h 2>> ../logs/class_dump.log || true
+        dsdump --swift --verbose 3 "$BINARY" > ../analysis_output/Reconstructed_Source/RE4_Swift_Prototypes.swift 2>> ../logs/class_dump.log || true
+        dsdump --as-proto "$BINARY" > ../analysis_output/Reconstructed_Source/App_Protocols.txt 2>> ../logs/class_dump.log || true
+
+    # ৭. Radare2 এর মাধ্যমে ডিসঅ্যাসেম্বলি ও সিউডোকোড জেনারেশন
+    - name: Radare2 Advanced Disassembly & Function Extraction
+      run: |
+        cd workspace/extracted_workspace
+        BINARY=$(cat binary_target_path.txt)
+        
+        echo "🔬 Initializing Radare2 Batch Framework..." 2>&1 | tee ../logs/radare2_analysis.log
+        
+        # ফাংশন এবং সিম্বল লিস্ট ডাম্প
+        r2 -c "aa; afl" "$BINARY" > ../analysis_output/Reconstructed_Source/detected_functions.txt 2>> ../logs/radare2_analysis.log || true
+        # ডেটা সেকশন স্ট্রিংস ডাম্প
+        r2 -c "aa; iz" "$BINARY" > ../analysis_output/Reconstructed_Source/string_constants.txt 2>> ../logs/radare2_analysis.log || true
+        # এন্ট্রি পয়েন্ট ডিসঅ্যাসেম্বলি
+        r2 -c "aa; pdf @ entry0" "$BINARY" > ../analysis_output/Reconstructed_Source/entry0_decompiled.asm 2>> ../logs/radare2_analysis.log || true
+
+    # ৮. রিসোর্স এক্সট্রাকশন ও কনফিগারেশন পার্সিং
+    - name: Collect Configs & System Strings
+      run: |
+        cd workspace/extracted_workspace
+        APP_PATH=$(cat app_target_path.txt)
+        mkdir -p ../analysis_output/Configs
+        
+        echo "📁 Processing Plist and String Resources..." 2>&1 | tee ../logs/resource_extraction.log
+        find "$APP_PATH" -type f \( -name "*.plist" -o -name "*.json" -o -name "*.strings" \) -exec cp {} ../analysis_output/Configs/ \; 2>> ../logs/resource_extraction.log || true
+        
+        if [ -f "$APP_PATH/Info.plist" ]; then
+          plutil -p "$APP_PATH/Info.plist" > ../analysis_output/Configs/Parsed_Info.json 2>> ../logs/resource_extraction.log || true
+        fi
+
+    # ৯. সংগৃহীত লগ থেকে সিউডো-সোর্স কোড জেনারেশন (Reconstruction Phase)
+    - name: Parse Logs and Synthesize Pseudo-Source Code Blueprint
+      run: |
+        cd workspace
+        echo "⚙️ Synthesizing pseudo-source project blueprint from tool logs..."
+        mkdir -p analysis_output/Synthesized_Project
+        
+        # ডাম্প করা ফাংশন ও হেডার ফাইল থেকে একটি স্ট্রাকচারাল সিউডো-কোড আর্কিটেকচার তৈরি করার স্ক্রিপ্ট
+        cat > generate_skeleton.py << 'EOF'
+        import os
+
+        functions_path = 'analysis_output/Reconstructed_Source/detected_functions.txt'
+        output_file = 'analysis_output/Synthesized_Project/Reconstructed_App_Skeleton.swift'
+
+        print("Generating Structural Swift Skeleton from Logs...")
+        
+        with open(output_file, 'w') as out:
+            out.write("// Automatically Synthesized Pseudo-Source Code Blueprint for Study\n")
+            out.write("// Generated from Radare2 and dsdump logs\n\n")
+            out.write("import Foundation\n\n")
+            out.write("class ResidentEvil4Core {\n")
+            
+            if os.path.exists(functions_path):
+                with open(functions_path, 'r') as f:
+                    for line in f.readlines()[:200]: # প্রথম ২০০টি মূল ফাংশন কঙ্কাল হিসেবে রূপান্তর
+                        parts = line.split()
+                        if len(parts) >= 4:
+                            func_name = parts[-1].replace('.', '_').replace(':', '_')
+                            if func_name.startswith('0x'):
+                                continue
+                            out.write(f"    // Logic Address: {parts[0]}\n")
+                            out.write(f"    func {func_name}() {{\n")
+                            out.write("        // Pseudo-code implementation block extracted from binary log\n")
+                            out.write("        pass\n")
+                            out.write("    }\n\n")
+            
+            out.write("}\n")
+        EOF
+        
+        python3 generate_skeleton.py 2>&1 | tee -a logs/reconstruction_phase.log
+
+    # ১০. সমস্ত রান লগ এবং প্রসেসড ফাইল প্যাকেজিং ও আপলোড
+    - name: Package Logs, Output and Reconstructed Code
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: RE4-Full-Log-And-Reconstructed-Source
+        path: |
+          workspace/logs/
+          workspace/analysis_output/
+        retention-days: 7
+        compression-level: 9
